@@ -164,7 +164,7 @@ app.add_middleware(_Gzip, minimum_size=1024)
 # 只防外网:连接器/跑批/本机探活全从 127.0.0.1 进来(含 SSH 隧道转发),直接放行。
 # 外部访问没有有效会话 cookie 时,页面一律 302 到 /login(同全局风格的登录页),
 # API 调用返回 401 JSON;登录成功发签名 cookie(HttpOnly,30 天),一台机器输一次就行。
-# 账号密码可用环境变量覆盖(ACCESS_USER/ACCESS_PASS),不配就用这套默认。
+# 账号密码通过环境变量覆盖(ACCESS_USER/ACCESS_PASS),未配置 ACCESS_PASS 时拒绝外网登录。
 import hashlib
 import hmac
 import time as _time
@@ -173,7 +173,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 _ACCESS_USER = os.environ.get("ACCESS_USER", "admin")
-_ACCESS_PASS = os.environ.get("ACCESS_PASS", "sztu@172712")
+_ACCESS_PASS = os.environ.get("ACCESS_PASS", "")
 # 只读演示账号:配了才存在,不配就没有这个账号(默认不开口子)。
 # 用途是给人看效果——能进后台各页看数据,不能对话、不能改任何东西。
 _VIEWER_USER = os.environ.get("ACCESS_VIEWER_USER", "")
@@ -193,7 +193,7 @@ def _cred_key(user: str, pwd: str) -> bytes:
     return hashlib.sha256(f"{user}:{pwd}".encode()).digest()
 
 
-_ADMIN_KEY = _cred_key(_ACCESS_USER, _ACCESS_PASS)
+_ADMIN_KEY = _cred_key(_ACCESS_USER, _ACCESS_PASS) if _ACCESS_USER and _ACCESS_PASS else None
 # 没配只读账号时这里为 None:既签不出 viewer 令牌,也验不过任何 viewer 令牌
 _VIEWER_KEY = _cred_key(_VIEWER_USER, _VIEWER_PASS) if _VIEWER_USER and _VIEWER_PASS else None
 _SESSION_KEY = _ADMIN_KEY          # 旧格式令牌(升级前发出去的)仍按管理员验,不把人踢下线
@@ -212,6 +212,8 @@ def _session_role(token: str) -> str | None:
     try:
         parts = (token or "").split(".")
         if len(parts) == 2:
+            if _SESSION_KEY is None:
+                return None
             exp, sig = parts
             want = hmac.new(_SESSION_KEY, exp.encode(), hashlib.sha256).hexdigest()
             if hmac.compare_digest(sig, want) and int(exp) > _time.time():
@@ -315,7 +317,7 @@ async def login_submit(request: Request):
     next_url = str(form.get("next", "/"))
     if not next_url.startswith("/") or next_url.startswith("//"):
         next_url = "/"                      # 只认站内路径,防跳外站
-    if _cred_match(user, pwd, _ACCESS_USER, _ACCESS_PASS):
+    if _ADMIN_KEY and _cred_match(user, pwd, _ACCESS_USER, _ACCESS_PASS):
         role = _ROLE_ADMIN
     elif _VIEWER_KEY and _cred_match(user, pwd, _VIEWER_USER, _VIEWER_PASS):
         role = _ROLE_VIEWER
